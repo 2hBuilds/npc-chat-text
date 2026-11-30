@@ -129,4 +129,26 @@ public interface NpcChatterConfig extends Config
 	{
 		return new Color(0, 0, 0);
 	}
+
+	@ConfigItem(
+		keyName = "hoverCards",
+		name = "Hover cards",
+		description = "Hover an NPC's name in its line for a card about it.",
+		position = 11
+	)
+	default boolean hoverCards()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "wikiInfo",
+		name = "Wiki info",
+		description = "Cards show the wiki's first paragraph and picture. Sends only the NPC's name to oldschool.runescape.wiki.",
+		position = 12
+	)
+	default boolean wikiInfo()
+	{
+		return true;
+	}
 }

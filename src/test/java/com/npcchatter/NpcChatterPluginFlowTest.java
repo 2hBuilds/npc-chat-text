@@ -1,11 +1,15 @@
 package com.npcchatter;
 
+import com.google.gson.Gson;
 import com.google.inject.Guice;
 import net.runelite.api.Client;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.chat.ChatMessageManager;
 import net.runelite.client.config.ConfigManager;
+import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.game.ItemManager;
+import net.runelite.client.ui.overlay.OverlayManager;
+import okhttp3.OkHttpClient;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mockito;
@@ -58,6 +62,10 @@ public class NpcChatterPluginFlowTest
 			binder.bind(ItemManager.class).toInstance(itemManager);
 			binder.bind(ChatMessageManager.class).toInstance(chatMessageManager);
 			binder.bind(NpcChatterConfig.class).toInstance(config);
+			binder.bind(OkHttpClient.class).toInstance(Mockito.mock(OkHttpClient.class));
+			binder.bind(Gson.class).toInstance(new Gson());
+			binder.bind(EventBus.class).toInstance(Mockito.mock(EventBus.class));
+			binder.bind(OverlayManager.class).toInstance(Mockito.mock(OverlayManager.class));
 		}).injectMembers(plugin);
 	}
 

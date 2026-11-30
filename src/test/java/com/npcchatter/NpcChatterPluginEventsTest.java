@@ -1,8 +1,15 @@
 package com.npcchatter;
 
+import com.google.gson.Gson;
 import com.google.inject.Guice;
 import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.Rectangle;
+import java.awt.image.BufferedImage;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import net.runelite.api.ChatMessageType;
@@ -18,14 +25,21 @@ import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.MenuEntryAdded;
+import net.runelite.api.events.MenuOpened;
 import net.runelite.api.events.OverheadTextChanged;
 import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.widgets.Widget;
 import net.runelite.client.chat.ChatMessageManager;
 import net.runelite.client.chat.QueuedMessage;
 import net.runelite.client.config.ConfigManager;
+import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.events.ConfigChanged;
+import net.runelite.client.events.PluginMessage;
+import net.runelite.client.ui.overlay.OverlayManager;
 import net.runelite.client.util.Text;
+import okhttp3.Call;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Answers;
@@ -34,8 +48,12 @@ import org.mockito.Mockito;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -61,6 +79,20 @@ public class NpcChatterPluginEventsTest
 		boolean messages = false;
 		Color name = new Color(0, 0, 128);
 		Color text = new Color(0, 0, 0);
+		boolean hoverCards = true;
+		boolean wikiInfo = true;
+
+		@Override
+		public boolean hoverCards()
+		{
+			return hoverCards;
+		}
+
+		@Override
+		public boolean wikiInfo()
+		{
+			return wikiInfo;
+		}
 
 		@Override
 		public int repeatGap()
@@ -128,6 +160,11 @@ public class NpcChatterPluginEventsTest
 	private ConfigManager configManager;
 	private Settings settings;
 	private NpcChatterPlugin plugin;
+	private OkHttpClient okHttp;
+	private Call call;
+	private EventBus eventBus;
+	private OverlayManager overlayManager;
+	private CardOverlay overlay;
 
 	@Before
 	public void setUp()
@@ -136,6 +173,14 @@ public class NpcChatterPluginEventsTest
 		chat = mock(ChatMessageManager.class);
 		configManager = mock(ConfigManager.class);
 		settings = new Settings();
+		okHttp = mock(OkHttpClient.class);
+		call = mock(Call.class);
+		when(okHttp.newCall(any(Request.class))).thenReturn(call);
+		eventBus = mock(EventBus.class);
+		overlayManager = mock(OverlayManager.class);
+		overlay = new CardOverlay(client, settings);
+		when(client.getCanvasWidth()).thenReturn(765);
+		when(client.getCanvasHeight()).thenReturn(503);
 		final Player me = mock(Player.class);
 		when(me.getWorldLocation()).thenReturn(HERE);
 		when(client.getLocalPlayer()).thenReturn(me);
@@ -147,6 +192,11 @@ public class NpcChatterPluginEventsTest
 			binder.bind(ChatMessageManager.class).toInstance(chat);
 			binder.bind(ConfigManager.class).toInstance(configManager);
 			binder.bind(NpcChatterConfig.class).toInstance(settings);
+			binder.bind(OkHttpClient.class).toInstance(okHttp);
+			binder.bind(Gson.class).toInstance(new Gson());
+			binder.bind(EventBus.class).toInstance(eventBus);
+			binder.bind(OverlayManager.class).toInstance(overlayManager);
+			binder.bind(CardOverlay.class).toInstance(overlay);
 		}).injectMembers(plugin);
 		plugin.startUp();
 	}
@@ -513,5 +563,262 @@ public class NpcChatterPluginEventsTest
 		plugin.startUp();
 		say("Guard", "Halt!");
 		assertEquals(2, lines().size());
+	}
+
+	/** Every plugin message posted so far. */
+	private List<PluginMessage> posted()
+	{
+		final ArgumentCaptor<Object> captor = ArgumentCaptor.forClass(Object.class);
+		verify(eventBus, atLeast(0)).post(captor.capture());
+		final List<PluginMessage> messages = new ArrayList<>();
+		for (final Object event : captor.getAllValues())
+		{
+			if (event instanceof PluginMessage)
+			{
+				messages.add((PluginMessage) event);
+			}
+		}
+		return messages;
+	}
+
+	/** The plugin messages posted so far with this name. */
+	private List<PluginMessage> posted(String name)
+	{
+		final List<PluginMessage> named = new ArrayList<>();
+		for (final PluginMessage message : posted())
+		{
+			if (name.equals(message.getName()))
+			{
+				named.add(message);
+			}
+		}
+		return named;
+	}
+
+	/** The wiki requests made so far whose query asks for {@code what}, "extracts" or "pageimages". */
+	private int wikiCalls(String what)
+	{
+		final ArgumentCaptor<Request> captor = ArgumentCaptor.forClass(Request.class);
+		verify(okHttp, atLeast(0)).newCall(captor.capture());
+		int count = 0;
+		for (final Request request : captor.getAllValues())
+		{
+			if (what.equals(request.url().queryParameter("prop")))
+			{
+				count++;
+			}
+		}
+		return count;
+	}
+
+	@Test
+	public void t27WithWikiInfoOffNoLineAsksTheWiki()
+	{
+		settings.wikiInfo = false;
+		say("Fur trader", "Hey! Get your hands off there!");
+		say("Fur trader", "Hey!");
+		verify(okHttp, never()).newCall(any(Request.class));
+	}
+
+	@Test
+	public void t28TheSameNpcAsksTheWikiOnceAndAnotherNpcOnceMore()
+	{
+		say("Fur trader", "Hey! Get your hands off there!");
+		say("Fur trader", "Hey!");
+		assertEquals("one question for the paragraph", 1, wikiCalls("extracts"));
+		assertEquals("one for the picture", 1, wikiCalls("pageimages"));
+		say("Man", "Hello.");
+		assertEquals(2, wikiCalls("extracts"));
+		assertEquals(2, wikiCalls("pageimages"));
+		verify(okHttp, org.mockito.Mockito.times(4)).newCall(any(Request.class));
+	}
+
+	@Test
+	public void t28WithHoverCardsOffNoLineAsksTheWiki()
+	{
+		settings.hoverCards = false;
+		say("Fur trader", "Hey!");
+		verify(okHttp, never()).newCall(any(Request.class));
+	}
+
+	/** T37, added 2026-11-30 with the id lookup: an NPC with an id asks the wiki which page it is, not its name. */
+	@Test
+	public void t37AnNpcWithAnIdAsksTheLookupOnceAndNotItsName()
+	{
+		final NPC guard = npc("Guard", HERE.dx(3));
+		when(guard.getId()).thenReturn(1158);
+		plugin.onOverheadTextChanged(new OverheadTextChanged(guard, "Halt!"));
+		plugin.onOverheadTextChanged(new OverheadTextChanged(guard, "Move along."));
+		final ArgumentCaptor<Request> captor = ArgumentCaptor.forClass(Request.class);
+		verify(okHttp, org.mockito.Mockito.times(1)).newCall(captor.capture());
+		assertEquals("HEAD", captor.getValue().method());
+		assertEquals("https://oldschool.runescape.wiki/w/Special:Lookup?type=npc&id=1158", captor.getValue().url().toString());
+		assertEquals("no question by the name", 0, wikiCalls("extracts"));
+		assertEquals(1158, posted("line").get(0).getData().get("npcId"));
+	}
+
+	@Test
+	public void t29StartUpSaysHelloAndAnNpcLineIsPostedWithExactlySixFields()
+	{
+		assertEquals(1, posted("hello").size());
+		assertEquals("npc-chat-text", posted("hello").get(0).getNamespace());
+		assertEquals(Map.of("version", Version.CURRENT), posted("hello").get(0).getData());
+
+		final NPC trader = npc("Fur trader", HERE.dx(3));
+		when(trader.getCombatLevel()).thenReturn(21);
+		plugin.onOverheadTextChanged(new OverheadTextChanged(trader, "Hey! Get your hands off there!"));
+		assertEquals(1, posted("line").size());
+		final PluginMessage line = posted("line").get(0);
+		assertEquals("npc-chat-text", line.getNamespace());
+		// The npcId field was added 2026-11-30 with the id lookup, at the user's request.
+		assertEquals(Set.of("line", "name", "start", "end", "combat", "npcId"), line.getData().keySet());
+		assertEquals("Fur trader: Hey! Get your hands off there!", line.getData().get("line"));
+		assertEquals("Fur trader", line.getData().get("name"));
+		assertEquals(0, line.getData().get("start"));
+		assertEquals(10, line.getData().get("end"));
+		assertEquals(21, line.getData().get("combat"));
+	}
+
+	@Test
+	public void t29ARepliesAndAMessageBoxPostNothing()
+	{
+		settings.messages = true;
+		openPlayerBox("Zezima", "Hi.");
+		tick();
+		closeBoxes();
+		show(InterfaceID.Messagebox.UNIVERSE, null);
+		show(InterfaceID.Messagebox.TEXT, "You need a key.");
+		tick();
+		assertEquals(2, lines().size());
+		assertTrue(posted("line").isEmpty());
+	}
+
+	@Test
+	public void t29ADialogueLineOfAnNpcIsPostedWithTheNearestNpcsLevel()
+	{
+		openNpcBox("Hans", "Hello there.");
+		tick();
+		assertEquals(1, posted("line").size());
+		assertEquals("Hans: Hello there.", posted("line").get(0).getData().get("line"));
+		assertEquals(0, posted("line").get(0).getData().get("combat"));
+	}
+
+	/** The chat's scroll area holds one line, and the mouse is {@code mouseX} px in from its left, on its first row. */
+	private void hoverOn(String lineText, int mouseX)
+	{
+		final Widget line = mock(Widget.class);
+		when(line.isHidden()).thenReturn(false);
+		when(line.getText()).thenReturn(lineText);
+		when(line.getBounds()).thenReturn(new Rectangle(10, 400, 480, 14));
+		final Widget area = mock(Widget.class);
+		when(area.isHidden()).thenReturn(false);
+		when(area.getBounds()).thenReturn(new Rectangle(0, 380, 500, 100));
+		when(area.getDynamicChildren()).thenReturn(new Widget[] {line});
+		when(client.getWidget(InterfaceID.Chatbox.SCROLLAREA)).thenReturn(area);
+		when(client.getMouseCanvasPosition()).thenReturn(new net.runelite.api.Point(10 + mouseX, 405));
+	}
+
+	private static final String TRADER_LINE = "<col=000080>Fur trader: </col><col=000000>Hey!</col>";
+
+	/** Draws one frame of the overlay on a clear canvas and says whether anything was painted. */
+	private boolean paintsACard()
+	{
+		final BufferedImage canvas = new BufferedImage(765, 503, BufferedImage.TYPE_INT_ARGB);
+		final Graphics2D g = canvas.createGraphics();
+		overlay.render(g);
+		g.dispose();
+		for (int y = 0; y < canvas.getHeight(); y++)
+		{
+			for (int x = 0; x < canvas.getWidth(); x++)
+			{
+				if (canvas.getRGB(x, y) != 0)
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/** Right-clicks with the menu mocked; the entry added, or null when the plugin added none. */
+	private MenuEntry openMenu()
+	{
+		final Menu menu = mock(Menu.class);
+		final MenuEntry added = mock(MenuEntry.class, Answers.RETURNS_SELF);
+		when(client.getMenu()).thenReturn(menu);
+		when(menu.createMenuEntry(-1)).thenReturn(added);
+		plugin.onMenuOpened(new MenuOpened());
+		return Mockito.mockingDetails(menu).getInvocations().isEmpty() ? null : added;
+	}
+
+	@Test
+	public void t30WhileChatHoverInfoAnswersNeitherTheCardNorTheEntryShows()
+	{
+		say("Fur trader", "Hey!");
+		hoverOn(TRADER_LINE, 5);
+		assertTrue("the card shows over a known line", paintsACard());
+
+		plugin.onPluginMessage(new PluginMessage("chat-hover-info", "here"));
+		assertFalse("no card once Chat Hover Info answers", paintsACard());
+		assertNull(openMenu());
+
+		plugin.onPluginMessage(new PluginMessage("chat-hover-info", "gone"));
+		assertTrue("the card is back", paintsACard());
+		assertNotEquals(null, openMenu());
+	}
+
+	@Test
+	public void t30AnotherNamespaceAndHoppingChangeTheHandOffAsTheyShould()
+	{
+		say("Fur trader", "Hey!");
+		hoverOn(TRADER_LINE, 5);
+		plugin.onPluginMessage(new PluginMessage("some-other-plugin", "here"));
+		assertTrue("another plugin's word is no hand-off", paintsACard());
+		plugin.onPluginMessage(new PluginMessage("chat-hover-info", "here"));
+		assertFalse(paintsACard());
+		final GameStateChanged login = new GameStateChanged();
+		login.setGameState(GameState.LOGIN_SCREEN);
+		plugin.onGameStateChanged(login);
+		say("Fur trader", "Hey!");
+		assertTrue("the hand-off is forgotten at the login screen", paintsACard());
+	}
+
+	@Test
+	public void t31RightClickingAKnownNpcLineAddsOneOpenWikiThatBrowsesTheAddress()
+	{
+		say("Fur trader", "Hey!");
+		hoverOn(TRADER_LINE, 5);
+		assertTrue(paintsACard());
+		final List<String> browsed = new ArrayList<>();
+		plugin.browser = browsed::add;
+		final MenuEntry added = openMenu();
+		verify(added).setOption("Open wiki");
+		verify(added).setType(MenuAction.RUNELITE);
+		click(added);
+		assertEquals(List.of("https://oldschool.runescape.wiki/w/Special:Search?search=Fur+trader"), browsed);
+	}
+
+	@Test
+	public void t31AnUnknownLineOrTheMouseOffTheNameAddsNoEntry()
+	{
+		hoverOn(TRADER_LINE, 5);
+		paintsACard();
+		assertNull("a line this plugin did not queue", openMenu());
+
+		say("Fur trader", "Hey!");
+		hoverOn(TRADER_LINE, 300);
+		paintsACard();
+		assertNull("the mouse is on the words, not the name", openMenu());
+	}
+
+	@Test
+	public void t31HoverCardsOffAddsNoEntryAndPaintsNothing()
+	{
+		say("Fur trader", "Hey!");
+		hoverOn(TRADER_LINE, 5);
+		assertTrue(paintsACard());
+		settings.hoverCards = false;
+		assertNull(openMenu());
+		assertFalse(paintsACard());
 	}
 }
